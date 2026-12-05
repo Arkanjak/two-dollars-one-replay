@@ -167,7 +167,7 @@ function pendingBuys(): number {
 
 function buySize(s: MintState, filler: boolean): number {
   const capByReserve = Math.floor(s.realSol * 0.009); // stay under 1% of real reserve
-  const base = filler ? 30000000 : 300000000;
+  const base = filler ? 30000000 : 200000000;
   let size = Math.min(capByReserve, Math.floor(base * sizeScale));
   const cashCap = Math.floor(cash * 0.25);
   if (size > cashCap) size = cashCap;
@@ -175,7 +175,7 @@ function buySize(s: MintState, filler: boolean): number {
 }
 
 function primaryScore(s: MintState, slot: number): number {
-  if (s.completed || s.price <= 0) return -1;
+  if (s.completed || s.price <= 0 || s.roundTripped) return -1;
   const age = slot - s.createdSlot;
   if (age < 30 || age > 6000) return -1;
   if (slot - s.lastExitSlot < 900) return -1;
@@ -184,10 +184,10 @@ function primaryScore(s: MintState, slot: number): number {
   const p300 = priceAgo(s, slot, 300);
   if (p300 <= 0) return -1;
   const mom300 = s.price / p300;
-  if (mom300 < 1.35) return -1;
+  if (mom300 < 1.45) return -1;
   if (s.peakAll > 0 && s.price < s.peakAll * 0.8) return -1;
   const f = flow(s, slot, 180);
-  if (f.buyers < 8) return -1;
+  if (f.buyers < 10) return -1;
   if (f.topShare > 0.5) return -1;
   const f60 = flow(s, slot, 60);
   if (f60.sellSol > f60.buySol * 1.5) return -1;
@@ -195,7 +195,7 @@ function primaryScore(s: MintState, slot: number): number {
 }
 
 function fillerScore(s: MintState, slot: number): number {
-  if (s.completed || s.price <= 0) return -1;
+  if (s.completed || s.price <= 0 || s.roundTripped) return -1;
   const age = slot - s.createdSlot;
   if (age < 30 || age > 6000) return -1;
   if (slot - s.lastExitSlot < 900) return -1;
@@ -222,10 +222,10 @@ function shouldExit(p: Position, slot: number): boolean {
     if (held >= 700) return true;
     return false;
   }
-  if (ratio >= 1.5) return true;
-  if (ratio <= 0.87) return true;
+  if (ratio >= 1.42) return true;
+  if (ratio <= 0.88) return true;
   if (p.peakPrice >= p.entryPrice * 1.2 && s.price <= p.peakPrice * 0.85) return true;
-  if (held >= 1300) return true;
+  if (held >= 1100) return true;
   if (held >= 600 && ratio < 1.02) return true;
   const f = flow(s, slot, 60);
   if (held >= 60 && f.sellSol > f.buySol * 2 && s.price < p.peakPrice * 0.94) return true;
