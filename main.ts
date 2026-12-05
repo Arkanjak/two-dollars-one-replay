@@ -1,5 +1,7 @@
-// Paper bot for the pump.fun replay: momentum entries on fresh coins with
-// strong net buy flow, quick exits on profit, loss, staleness or reversal.
+// Paper bot for the pump.fun replay. Primary trades buy strong 300-slot
+// momentum on coins with deep real reserves that still trade near their
+// peak, then exit on a 50% gain, a 13% loss, a trailing give-back, or
+// staleness. Small filler trades keep the round-trip guardrail paced.
 // Protocol: newline-delimited JSON on stdin (hello, batch, done); one reply
 // line per batch echoing its seq, carrying orders for that slot.
 
@@ -15,6 +17,7 @@ type MintState = {
   createdSlot: number;
   lastSlot: number;
   price: number;
+  peakAll: number;
   realSol: number;
   samples: { slot: number; price: number }[];
   trades: Trade[];
@@ -31,6 +34,7 @@ type Position = {
   entrySlot: number;
   entryPrice: number;
   peakPrice: number;
+  filler: boolean;
 };
 
 const SLOT_MS = 400;
@@ -40,7 +44,7 @@ const MAX_ORDERS = 16;
 
 const mints = new Map<string, MintState>();
 const positions = new Map<string, Position>();
-const pending = new Map<string, { mint: string; side: string; slot: number }>();
+const pending = new Map<string, { mint: string; side: string; slot: number; filler: boolean }>();
 let cash = 0;
 let startCash = 0;
 let peakEquity = 0;
@@ -58,6 +62,7 @@ function getMint(mint: string, slot: number): MintState {
       createdSlot: slot,
       lastSlot: slot,
       price: 0,
+      peakAll: 0,
       realSol: 0,
       samples: [],
       trades: [],
@@ -80,6 +85,7 @@ function priceFromReserves(vq: string, vt: string): number {
 function notePrice(s: MintState, slot: number, price: number): void {
   if (!(price > 0)) return;
   s.price = price;
+  if (price > s.peakAll) s.peakAll = price;
   s.lastSlot = slot;
   const last = s.samples[s.samples.length - 1];
   if (last && last.slot === slot) {
@@ -159,44 +165,49 @@ function pendingBuys(): number {
   return n;
 }
 
-function buySize(s: MintState, relaxed: boolean): number {
+function buySize(s: MintState, filler: boolean): number {
   const capByReserve = Math.floor(s.realSol * 0.009); // stay under 1% of real reserve
-  const base = relaxed ? 25000000 : 150000000;
+  const base = filler ? 30000000 : 300000000;
   let size = Math.min(capByReserve, Math.floor(base * sizeScale));
   const cashCap = Math.floor(cash * 0.25);
   if (size > cashCap) size = cashCap;
   return size;
 }
 
-function entryScore(s: MintState, slot: number, relaxed: boolean): number {
+function primaryScore(s: MintState, slot: number): number {
   if (s.completed || s.price <= 0) return -1;
   const age = slot - s.createdSlot;
-  if (age < 10 || age > 2500) return -1;
+  if (age < 30 || age > 6000) return -1;
   if (slot - s.lastExitSlot < 900) return -1;
   if (positions.has(s.mint) || hasPending(s.mint)) return -1;
-  const minReserve = relaxed ? 2000000000 : 3000000000;
-  if (s.realSol < minReserve) return -1;
+  if (s.realSol < 25000000000) return -1;
   const p300 = priceAgo(s, slot, 300);
-  const p60 = priceAgo(s, slot, 60);
-  const p20 = priceAgo(s, slot, 20);
-  if (p300 <= 0 || p60 <= 0 || p20 <= 0) return -1;
+  if (p300 <= 0) return -1;
   const mom300 = s.price / p300;
-  const mom60 = s.price / p60;
-  const mom20 = s.price / p20;
-  if (mom300 > 2.5) return -1; // already ran too far; late pumps dump
-  const need60 = relaxed ? 1.06 : 1.1;
-  const need20 = relaxed ? 1.02 : 1.03;
-  if (mom60 < need60 || mom20 < need20) return -1;
-  const hi = maxPriceAgo(s, slot, 300);
-  if (hi > 0 && s.price < hi * 0.97) return -1; // breakout near the high, not a fading bounce
+  if (mom300 < 1.35) return -1;
+  if (s.peakAll > 0 && s.price < s.peakAll * 0.8) return -1;
   const f = flow(s, slot, 180);
-  const needBuyers = relaxed ? 3 : 6;
-  if (f.buyers < needBuyers) return -1;
-  if (f.topShare > 0.45) return -1; // one wallet dominating buys is a dump risk
+  if (f.buyers < 8) return -1;
+  if (f.topShare > 0.5) return -1;
   const f60 = flow(s, slot, 60);
-  if (f60.buySol < 350000000) return -1;
-  if (f60.buySol < f60.sellSol * 2) return -1;
-  return mom60 * 2 + mom20 + Math.min(f.buySol / 2000000000, 2);
+  if (f60.sellSol > f60.buySol * 1.5) return -1;
+  return mom300 + Math.min(f.buySol / 3000000000, 2);
+}
+
+function fillerScore(s: MintState, slot: number): number {
+  if (s.completed || s.price <= 0) return -1;
+  const age = slot - s.createdSlot;
+  if (age < 30 || age > 6000) return -1;
+  if (slot - s.lastExitSlot < 900) return -1;
+  if (positions.has(s.mint) || hasPending(s.mint)) return -1;
+  if (s.realSol < 8000000000) return -1;
+  const p300 = priceAgo(s, slot, 300);
+  if (p300 <= 0) return -1;
+  const mom300 = s.price / p300;
+  if (mom300 < 1.15) return -1;
+  const f = flow(s, slot, 180);
+  if (f.buyers < 5) return -1;
+  return mom300;
 }
 
 function shouldExit(p: Position, slot: number): boolean {
@@ -205,14 +216,19 @@ function shouldExit(p: Position, slot: number): boolean {
   if (s.completed) return false;
   const held = slot - p.entrySlot;
   const ratio = s.price / p.entryPrice;
-  if (ratio >= 2.2) return true;
-  if (ratio <= 0.88) return true;
-  if (p.peakPrice >= p.entryPrice * 1.5 && s.price <= p.peakPrice * 0.88) return true;
+  if (p.filler) {
+    if (ratio >= 1.25) return true;
+    if (ratio <= 0.9) return true;
+    if (held >= 700) return true;
+    return false;
+  }
+  if (ratio >= 1.5) return true;
+  if (ratio <= 0.87) return true;
   if (p.peakPrice >= p.entryPrice * 1.2 && s.price <= p.peakPrice * 0.85) return true;
-  if (held >= 1500) return true;
-  if (held >= 500 && ratio < 1.02) return true;
+  if (held >= 1300) return true;
+  if (held >= 600 && ratio < 1.02) return true;
   const f = flow(s, slot, 60);
-  if (held >= 40 && f.sellSol > f.buySol * 1.5 && s.price < p.peakPrice * 0.96) return true;
+  if (held >= 60 && f.sellSol > f.buySol * 2 && s.price < p.peakPrice * 0.94) return true;
   return false;
 }
 
@@ -244,6 +260,7 @@ function handleBatch(batch: any): any[] {
   }
 
   for (const f of batch.fills || []) {
+    const pend = pending.get(f.client_id);
     pending.delete(f.client_id);
     const s = mints.get(f.mint);
     if (f.status !== "filled") continue;
@@ -259,7 +276,7 @@ function handleBatch(batch: any): any[] {
           ex.cost += quote;
           ex.entryPrice = ex.cost / Number(ex.tokens);
         } else {
-          positions.set(f.mint, { mint: f.mint, tokens, cost: quote, entrySlot: f.slot, entryPrice: px, peakPrice: px });
+          positions.set(f.mint, { mint: f.mint, tokens, cost: quote, entrySlot: f.slot, entryPrice: px, peakPrice: px, filler: pend ? pend.filler : false });
         }
       }
     } else if (f.side === "sell") {
@@ -288,7 +305,7 @@ function handleBatch(batch: any): any[] {
     const ex = positions.get(ap.mint);
     if (!ex && tokens > 0n) {
       const px = cost / Number(tokens);
-      positions.set(ap.mint, { mint: ap.mint, tokens, cost, entrySlot: slot, entryPrice: px, peakPrice: px });
+      positions.set(ap.mint, { mint: ap.mint, tokens, cost, entrySlot: slot, entryPrice: px, peakPrice: px, filler: false });
     } else if (ex) {
       ex.tokens = tokens;
       ex.cost = cost;
@@ -308,34 +325,36 @@ function handleBatch(batch: any): any[] {
     if (p.tokens <= 0n) continue;
     if (shouldExit(p, slot)) {
       const cid = `s${orderSeq++}`;
-      pending.set(cid, { mint: p.mint, side: "sell", slot });
+      pending.set(cid, { mint: p.mint, side: "sell", slot, filler: false });
       orders.push({ side: "sell", client_id: cid, mint: p.mint, token_amount: p.tokens.toString(), max_slippage_bps: 700 });
     }
   }
 
   const elapsed = slot - firstSlot;
-  const behindPace = elapsed > 4000 && roundTrips < Math.floor(elapsed / 2200);
+  const paceTarget = Math.min(26, Math.floor(elapsed / 1500));
+  const needFiller = elapsed > 3000 && roundTrips < paceTarget;
   const openSlots = MAX_POSITIONS - positions.size - pendingBuys();
   if (openSlots > 0 && sizeScale > 0) {
-    const scored: { s: MintState; score: number; relaxed: boolean }[] = [];
+    const scored: { s: MintState; score: number; filler: boolean }[] = [];
     for (const s of mints.values()) {
       if (slot - s.lastSlot > 400) continue;
-      let sc = entryScore(s, slot, false);
-      let relaxed = false;
-      if (sc < 0 && behindPace) {
-        sc = entryScore(s, slot, true);
-        relaxed = sc >= 0;
+      const sc = primaryScore(s, slot);
+      if (sc >= 0) {
+        scored.push({ s, score: sc, filler: false });
+      } else if (needFiller) {
+        const fs = fillerScore(s, slot);
+        if (fs >= 0) scored.push({ s, score: fs - 10, filler: true });
       }
-      if (sc >= 0) scored.push({ s, score: sc, relaxed });
     }
     scored.sort((a, b) => b.score - a.score || (a.s.mint < b.s.mint ? -1 : 1));
     let placed = 0;
     for (const c of scored) {
       if (placed >= openSlots || orders.length >= MAX_ORDERS) break;
-      const size = buySize(c.s, c.relaxed);
+      if (c.filler && placed >= 1) continue;
+      const size = buySize(c.s, c.filler);
       if (size < MIN_ROUND_TRIP) continue;
       const cid = `b${orderSeq++}`;
-      pending.set(cid, { mint: c.s.mint, side: "buy", slot });
+      pending.set(cid, { mint: c.s.mint, side: "buy", slot, filler: c.filler });
       orders.push({ side: "buy", client_id: cid, mint: c.s.mint, quote_lamports: String(size), max_slippage_bps: 500 });
       placed++;
     }
