@@ -151,7 +151,7 @@ function pendingBuys(): number {
 
 function buySize(s: MintState, relaxed: boolean): number {
   const capByReserve = Math.floor(s.realSol * 0.009); // stay under 1% of real reserve
-  const base = relaxed ? 30000000 : 250000000;
+  const base = relaxed ? 25000000 : 150000000;
   let size = Math.min(capByReserve, Math.floor(base * sizeScale));
   const cashCap = Math.floor(cash * 0.25);
   if (size > cashCap) size = cashCap;
@@ -161,25 +161,28 @@ function buySize(s: MintState, relaxed: boolean): number {
 function entryScore(s: MintState, slot: number, relaxed: boolean): number {
   if (s.completed || s.price <= 0) return -1;
   const age = slot - s.createdSlot;
-  if (age < 15 || age > 4500) return -1;
-  if (slot - s.lastExitSlot < 600) return -1;
+  if (age < 10 || age > 2500) return -1;
+  if (slot - s.lastExitSlot < 900) return -1;
   if (positions.has(s.mint) || hasPending(s.mint)) return -1;
-  const minReserve = relaxed ? 2000000000 : 3500000000;
+  const minReserve = relaxed ? 2000000000 : 3000000000;
   if (s.realSol < minReserve) return -1;
   const p300 = priceAgo(s, slot, 300);
   const p60 = priceAgo(s, slot, 60);
-  if (p300 <= 0 || p60 <= 0) return -1;
+  const p20 = priceAgo(s, slot, 20);
+  if (p300 <= 0 || p60 <= 0 || p20 <= 0) return -1;
   const mom300 = s.price / p300;
   const mom60 = s.price / p60;
-  const need300 = relaxed ? 1.12 : 1.28;
-  const need60 = relaxed ? 1.03 : 1.07;
-  if (mom300 < need300 || mom60 < need60) return -1;
-  const f = flow(s, slot, 300);
-  const needBuyers = relaxed ? 3 : 5;
+  const mom20 = s.price / p20;
+  if (mom300 > 2.2) return -1; // already ran too far; late pumps dump
+  const need60 = relaxed ? 1.06 : 1.12;
+  const need20 = relaxed ? 1.02 : 1.04;
+  if (mom60 < need60 || mom20 < need20) return -1;
+  const f = flow(s, slot, 180);
+  const needBuyers = relaxed ? 3 : 6;
   if (f.buyers < needBuyers) return -1;
-  if (f.buySol < 400000000) return -1;
-  if (f.buySol < f.sellSol * 1.8) return -1;
-  return mom300 * 2 + mom60 + Math.min(f.buySol / 2000000000, 2);
+  if (f.buySol < 600000000) return -1;
+  if (f.buySol < f.sellSol * 2.2) return -1;
+  return mom60 * 2 + mom20 + Math.min(f.buySol / 2000000000, 2);
 }
 
 function shouldExit(p: Position, slot: number): boolean {
@@ -188,13 +191,13 @@ function shouldExit(p: Position, slot: number): boolean {
   if (s.completed) return false;
   const held = slot - p.entrySlot;
   const ratio = s.price / p.entryPrice;
-  if (ratio >= 1.38) return true;
-  if (ratio <= 0.86) return true;
-  if (p.peakPrice >= p.entryPrice * 1.15 && s.price <= p.peakPrice * 0.88) return true;
-  if (held >= 1800) return true;
-  if (held >= 900 && ratio < 1.02) return true;
-  const f = flow(s, slot, 120);
-  if (held >= 60 && f.sellSol > f.buySol * 1.6 && s.price < p.peakPrice * 0.95) return true;
+  if (ratio >= 1.28) return true;
+  if (ratio <= 0.9) return true;
+  if (p.peakPrice >= p.entryPrice * 1.08 && s.price <= p.peakPrice * 0.93) return true;
+  if (held >= 700) return true;
+  if (held >= 350 && ratio < 1.03) return true;
+  const f = flow(s, slot, 60);
+  if (held >= 30 && f.sellSol > f.buySol * 1.4 && s.price < p.peakPrice * 0.97) return true;
   return false;
 }
 
