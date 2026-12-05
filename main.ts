@@ -167,7 +167,7 @@ function pendingBuys(): number {
 
 function buySize(s: MintState, filler: boolean): number {
   const capByReserve = Math.floor(s.realSol * 0.009); // stay under 1% of real reserve
-  const base = filler ? 30000000 : 200000000;
+  const base = filler ? 20000000 : 200000000;
   let size = Math.min(capByReserve, Math.floor(base * sizeScale));
   const cashCap = Math.floor(cash * 0.25);
   if (size > cashCap) size = cashCap;
@@ -185,7 +185,7 @@ function primaryScore(s: MintState, slot: number): number {
   if (p300 <= 0) return -1;
   const mom300 = s.price / p300;
   if (mom300 < 1.45) return -1;
-  if (s.peakAll > 0 && s.price < s.peakAll * 0.8) return -1;
+  if (s.peakAll > 0 && s.price < s.peakAll * 0.9) return -1;
   const f = flow(s, slot, 180);
   if (f.buyers < 10) return -1;
   if (f.topShare > 0.5) return -1;
@@ -222,10 +222,9 @@ function shouldExit(p: Position, slot: number): boolean {
     if (held >= 700) return true;
     return false;
   }
-  if (ratio >= 1.42) return true;
+  if (ratio >= 1.5) return true;
   if (ratio <= 0.88) return true;
-  if (p.peakPrice >= p.entryPrice * 1.2 && s.price <= p.peakPrice * 0.85) return true;
-  if (held >= 1100) return true;
+  if (held >= 1200) return true;
   if (held >= 600 && ratio < 1.02) return true;
   const f = flow(s, slot, 60);
   if (held >= 60 && f.sellSol > f.buySol * 2 && s.price < p.peakPrice * 0.94) return true;
