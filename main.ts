@@ -102,21 +102,31 @@ function priceAgo(s: MintState, slot: number, back: number): number {
   return best;
 }
 
-function flow(s: MintState, slot: number, window: number): { buySol: number; sellSol: number; buyers: number } {
+function flow(s: MintState, slot: number, window: number): { buySol: number; sellSol: number; buyers: number; topShare: number } {
   let buySol = 0;
   let sellSol = 0;
-  const buyers = new Set<string>();
+  const perBuyer = new Map<string, number>();
   for (let i = s.trades.length - 1; i >= 0; i--) {
     const t = s.trades[i];
     if (t.slot < slot - window) break;
     if (t.buy) {
       buySol += t.sol;
-      buyers.add(t.user);
+      perBuyer.set(t.user, (perBuyer.get(t.user) || 0) + t.sol);
     } else {
       sellSol += t.sol;
     }
   }
-  return { buySol, sellSol, buyers: buyers.size };
+  let top = 0;
+  for (const v of perBuyer.values()) if (v > top) top = v;
+  return { buySol, sellSol, buyers: perBuyer.size, topShare: buySol > 0 ? top / buySol : 1 };
+}
+
+function maxPriceAgo(s: MintState, slot: number, back: number): number {
+  let best = 0;
+  for (const sm of s.samples) {
+    if (sm.slot >= slot - back && sm.price > best) best = sm.price;
+  }
+  return best;
 }
 
 function equity(): number {
@@ -173,15 +183,19 @@ function entryScore(s: MintState, slot: number, relaxed: boolean): number {
   const mom300 = s.price / p300;
   const mom60 = s.price / p60;
   const mom20 = s.price / p20;
-  if (mom300 > 2.2) return -1; // already ran too far; late pumps dump
-  const need60 = relaxed ? 1.06 : 1.12;
-  const need20 = relaxed ? 1.02 : 1.04;
+  if (mom300 > 2.5) return -1; // already ran too far; late pumps dump
+  const need60 = relaxed ? 1.06 : 1.1;
+  const need20 = relaxed ? 1.02 : 1.03;
   if (mom60 < need60 || mom20 < need20) return -1;
+  const hi = maxPriceAgo(s, slot, 300);
+  if (hi > 0 && s.price < hi * 0.97) return -1; // breakout near the high, not a fading bounce
   const f = flow(s, slot, 180);
   const needBuyers = relaxed ? 3 : 6;
   if (f.buyers < needBuyers) return -1;
-  if (f.buySol < 600000000) return -1;
-  if (f.buySol < f.sellSol * 2.2) return -1;
+  if (f.topShare > 0.45) return -1; // one wallet dominating buys is a dump risk
+  const f60 = flow(s, slot, 60);
+  if (f60.buySol < 350000000) return -1;
+  if (f60.buySol < f60.sellSol * 2) return -1;
   return mom60 * 2 + mom20 + Math.min(f.buySol / 2000000000, 2);
 }
 
@@ -191,13 +205,14 @@ function shouldExit(p: Position, slot: number): boolean {
   if (s.completed) return false;
   const held = slot - p.entrySlot;
   const ratio = s.price / p.entryPrice;
-  if (ratio >= 1.28) return true;
-  if (ratio <= 0.9) return true;
-  if (p.peakPrice >= p.entryPrice * 1.08 && s.price <= p.peakPrice * 0.93) return true;
-  if (held >= 700) return true;
-  if (held >= 350 && ratio < 1.03) return true;
+  if (ratio >= 2.2) return true;
+  if (ratio <= 0.88) return true;
+  if (p.peakPrice >= p.entryPrice * 1.5 && s.price <= p.peakPrice * 0.88) return true;
+  if (p.peakPrice >= p.entryPrice * 1.2 && s.price <= p.peakPrice * 0.85) return true;
+  if (held >= 1500) return true;
+  if (held >= 500 && ratio < 1.02) return true;
   const f = flow(s, slot, 60);
-  if (held >= 30 && f.sellSol > f.buySol * 1.4 && s.price < p.peakPrice * 0.97) return true;
+  if (held >= 40 && f.sellSol > f.buySol * 1.5 && s.price < p.peakPrice * 0.96) return true;
   return false;
 }
 
