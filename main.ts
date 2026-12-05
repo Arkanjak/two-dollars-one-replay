@@ -223,10 +223,11 @@ function shouldExit(p: Position, slot: number): boolean {
     return false;
   }
   if (ratio >= 1.5) return true;
-  if (ratio <= 0.88) return true;
+  if (ratio <= 0.9) return true;
   if (held >= 1200) return true;
   if (held >= 600 && ratio < 1.02) return true;
   const f = flow(s, slot, 60);
+  if (held >= 30 && ratio < 1.0 && f.sellSol > f.buySol * 1.2) return true;
   if (held >= 60 && f.sellSol > f.buySol * 2 && s.price < p.peakPrice * 0.94) return true;
   return false;
 }
@@ -354,7 +355,7 @@ function handleBatch(batch: any): any[] {
       if (size < MIN_ROUND_TRIP) continue;
       const cid = `b${orderSeq++}`;
       pending.set(cid, { mint: c.s.mint, side: "buy", slot, filler: c.filler });
-      orders.push({ side: "buy", client_id: cid, mint: c.s.mint, quote_lamports: String(size), max_slippage_bps: 500 });
+      orders.push({ side: "buy", client_id: cid, mint: c.s.mint, quote_lamports: String(size), max_slippage_bps: 300 });
       placed++;
     }
   }
